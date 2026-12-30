@@ -1,0 +1,3 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The queue rules. No packages and no references, on purpose. -->
+</Project>

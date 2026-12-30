@@ -1,0 +1,16 @@
+bin/
+obj/
+node_modules/
+dist/
+.angular/
+TestResults/
+*.user
+.vs/
+.idea/
+.env
+playwright-report/
+test-results/
+# The embedding model is 90 MB. scripts/get-model downloads it.
+models/
+# The built web app, copied in by the Dockerfile.
+src/MyTurn.Api/wwwroot/

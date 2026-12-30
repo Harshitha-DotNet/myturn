@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MyTurn.Api/MyTurn.Api.csproj" />
+    <Project Path="src/MyTurn.AppHost/MyTurn.AppHost.csproj" />
+    <Project Path="src/MyTurn.Core/MyTurn.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MyTurn.IntegrationTests/MyTurn.IntegrationTests.csproj" />
+    <Project Path="tests/MyTurn.UnitTests/MyTurn.UnitTests.csproj" />
+  </Folder>
+</Solution>
