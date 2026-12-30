@@ -13,6 +13,7 @@ test('a patient joins, waits, misses the turn, comes back and is seen', async ({
   const desk = await (await browser.newContext()).newPage();
   await login(desk, 'Asha, reception');
   await desk.getByRole('button', { name: /Dr. Meera Rao/ }).click();
+  await expect(desk.locator('.room')).toContainText(/room 2/i); // until then, the links are still the other doctor's
   const joinLink = await desk.getByRole('link', { name: 'Open the patient page' }).getAttribute('href');
   const screenLink = await desk.getByRole('link', { name: 'Open the waiting room screen' }).getAttribute('href');
 
