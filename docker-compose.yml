@@ -1,0 +1,36 @@
+# docker compose up --build     then open http://localhost:8080
+# The passwords are for a demo on your own computer. Override them in a .env file.
+
+x-settings: &settings
+  ConnectionStrings__Sql: "Server=sql;Database=MyTurn;User Id=sa;Password=${SQL_PASSWORD:-Local_dev_only_1};TrustServerCertificate=True"
+  Setup__Password: ${STAFF_PASSWORD:-MyTurn-demo-1}
+  Demo__ShowAccounts: ${SHOW_DEMO_ACCOUNTS:-true}
+
+services:
+  app:
+    image: myturn
+    build: .
+    restart: unless-stopped
+    environment: { <<: *settings, Urls: "http://+:8080" }
+    # Set LISTEN=0.0.0.0:8080 to try it with a phone on the same Wi-Fi.
+    ports: ["${LISTEN:-127.0.0.1:8080}:8080"]
+    volumes: ["keys:/keys"]
+    depends_on: { setup: { condition: service_completed_successfully } }
+
+  setup: # runs once: creates the tables and the demo clinic, then stops
+    image: myturn
+    command: setup
+    environment: *settings
+    depends_on: { sql: { condition: service_healthy } }
+
+  sql:
+    image: mcr.microsoft.com/mssql/server:2025-latest
+    environment: { ACCEPT_EULA: "Y", MSSQL_PID: Developer, MSSQL_SA_PASSWORD: "${SQL_PASSWORD:-Local_dev_only_1}" }
+    volumes: ["sql:/var/opt/mssql"]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' -b"]
+      interval: 5s
+      retries: 30
+      start_period: 15s
+
+volumes: { sql: {}, keys: {} }

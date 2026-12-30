@@ -14,6 +14,17 @@ using Scalar.AspNetCore;
 var builder = WebApplication.CreateBuilder(args);
 var (services, config) = (builder.Services, builder.Configuration);
 
+// "setup" gets the model, creates the tables and the demo data, then stops. "get-model" does only the first part.
+if (args.Contains("setup") || args.Contains("get-model"))
+{
+    try { await ModelDownload.RunAsync(Path.GetFullPath(config["Ask:ModelFolder"] ?? "models", builder.Environment.ContentRootPath)); }
+    catch (Exception e) when (args.Contains("setup"))
+    {
+        Console.WriteLine($"The model could not be downloaded, so questions stay switched off. {e.Message}");
+    }
+    if (args.Contains("get-model")) return;
+}
+
 // Data
 services.AddDbContext<MyTurnDb>(o => o.UseSqlServer(config.GetConnectionString("Sql"), sql => sql.EnableRetryOnFailure().UseCompatibilityLevel(170)));
 services.AddScoped<QueueStore>();
@@ -68,7 +79,6 @@ if (config["OTEL_EXPORTER_OTLP_ENDPOINT"] is { Length: > 0 })
 
 var app = builder.Build();
 
-// "dotnet MyTurn.Api.dll setup" creates the tables and the demo data, then stops.
 if (args.Contains("setup"))
 {
     await using var scope = app.Services.CreateAsyncScope();
