@@ -62,26 +62,23 @@ public sealed class QueueDay
     }
 
     /// <summary>
-    /// Finishes the person in the room and calls the next one. The caller says who they think is in the
-    /// room. If that is out of date, someone else has just pressed the button and nothing changes.
+    /// Reception calls the next person, but only into a free room. The doctor frees it with "Finished".
+    /// So a second press changes nothing: the room is not free any more.
     /// </summary>
-    public Problem? CallNext(int? personInRoom, string by, DateTime now)
+    public Problem? CallNext(string by, DateTime now)
     {
-        if (Current?.Number != personInRoom)
-            return new("moved_on", "Someone else has just moved this queue on. This is the latest.");
+        if (Current is { } current) return new("room_busy", $"Number {current.Number} has been called, and the doctor has not finished yet.");
+        if (Waiting.FirstOrDefault() is not { } next) return new("nobody", "Nobody is waiting.");
 
-        if (Current is { } current) Finish(current, by, now);
-        if (Waiting.FirstOrDefault() is { } next)
-        {
-            next.Status = TicketStatus.Called;
-            next.CalledAt = now;
-            EndDelay();
-            Log(now, by, "Called", next.Number);
-        }
+        next.Status = TicketStatus.Called;
+        next.CalledAt = now;
+        EndDelay();
+        Log(now, by, "Called", next.Number);
         Renumber();
         return null;
     }
 
+    /// <summary>The doctor says "Finished", and the room is free.</summary>
     public Problem? Finish(int number, string by, DateTime now)
     {
         if (Current is not { } current || current.Number != number) return NotInRoom(number);

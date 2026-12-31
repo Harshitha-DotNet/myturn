@@ -6,7 +6,6 @@ using MyTurn.Core;
 
 namespace MyTurn.Api.Endpoints;
 
-public sealed record NextRequest(int? PersonInRoom);
 public sealed record ReasonRequest(string Reason);
 public sealed record DelayRequest(int Minutes, string? Reason);
 public sealed record NoteRequest(string Title, string Text);
@@ -21,9 +20,9 @@ public static class StaffEndpoints
         {
             var today = clinic.Today;
             var all = await db.Doctors.AsNoTracking().OrderBy(d => d.Name)
-                .Select(d => new { d.Id, d.Name, d.Speciality, d.Room, QueueId = (long?)db.Queues.Where(q => q.DoctorId == d.Id && q.Date == today).Select(q => q.Id).FirstOrDefault() })
+                .Select(d => new { d.Id, d.Name, d.Speciality, d.Room, Queue = db.Queues.Where(q => q.DoctorId == d.Id && q.Date == today).Select(q => new { q.Id, q.JoinCode }).FirstOrDefault() })
                 .ToListAsync(ct);
-            return all.Where(d => user.MayRun(d.Id)).Select(d => new { d.Id, d.Name, d.Speciality, d.Room, QueueId = d.QueueId is 0 ? null : d.QueueId });
+            return all.Where(d => user.MayRun(d.Id)).Select(d => new { d.Id, d.Name, d.Speciality, d.Room, QueueId = d.Queue?.Id, d.Queue?.JoinCode });
         });
 
         staff.MapPost("/doctors/{id:long}/open", async (long id, QueueStore store, ClaimsPrincipal user, CancellationToken ct) =>
@@ -38,16 +37,22 @@ public static class StaffEndpoints
             return Results.Ok(await ToDesk(store, q, ct));
         });
 
-        queue.MapPost("/next", (long id, NextRequest r, Change change) => change.RunAsync(id, (q, by, now) => q.CallNext(r.PersonInRoom, by, now)));
-        queue.MapPost("/people", (long id, JoinRequest r, Change change) => change.RunAsync(id, (q, by, now) => q.Join(r.Name, r.RequestId, by, now).Problem));
+        // Every button has one owner. The doctor says when a visit is finished...
+        queue.MapPost("/tickets/{number:int}/finish", (long id, int number, Change change) => change.RunAsync(id, (q, by, now) => q.Finish(number, by, now))).RequireAuthorization(Http.DoctorPolicy);
+
+        // ...and reception runs the line.
+        var line = queue.MapGroup("").RequireAuthorization(Http.ReceptionPolicy);
+        line.MapPost("/next", (long id, Change change) => change.RunAsync(id, (q, by, now) => q.CallNext(by, now)));
+        line.MapPost("/people", (long id, JoinRequest r, Change change) => change.RunAsync(id, (q, by, now) => q.Join(r.Name, r.RequestId, by, now).Problem));
+        line.MapPost("/tickets/{number:int}/missed", (long id, int number, Change change) => change.RunAsync(id, (q, by, now) => q.Missed(number, by, now)));
+        line.MapPost("/tickets/{number:int}/return", (long id, int number, Change change) => change.RunAsync(id, (q, by, now) => q.Return(number, by, now)));
+        line.MapPost("/tickets/{number:int}/leave", (long id, int number, Change change) => change.RunAsync(id, (q, by, now) => q.Leave(number, by, now)));
+        line.MapPost("/tickets/{number:int}/urgent", (long id, int number, ReasonRequest r, Change change) => change.RunAsync(id, (q, by, now) => q.MakeUrgent(number, r.Reason, by, now)));
+        line.MapPost("/close", (long id, Change change) => change.RunAsync(id, (q, by, now) => { q.Close(by, now); return null; }));
+
+        // Either of them may be the first to know about a delay.
         queue.MapPost("/delay", (long id, DelayRequest r, Change change) => change.RunAsync(id, (q, by, now) => q.Delay(r.Minutes, r.Reason ?? "", by, now)));
         queue.MapDelete("/delay", (long id, Change change) => change.RunAsync(id, (q, _, _) => { q.EndDelay(); return null; }));
-        queue.MapPost("/close", (long id, Change change) => change.RunAsync(id, (q, by, now) => { q.Close(by, now); return null; }));
-        queue.MapPost("/tickets/{number:int}/finish", (long id, int number, Change change) => change.RunAsync(id, (q, by, now) => q.Finish(number, by, now)));
-        queue.MapPost("/tickets/{number:int}/missed", (long id, int number, Change change) => change.RunAsync(id, (q, by, now) => q.Missed(number, by, now)));
-        queue.MapPost("/tickets/{number:int}/return", (long id, int number, Change change) => change.RunAsync(id, (q, by, now) => q.Return(number, by, now)));
-        queue.MapPost("/tickets/{number:int}/leave", (long id, int number, Change change) => change.RunAsync(id, (q, by, now) => q.Leave(number, by, now)));
-        queue.MapPost("/tickets/{number:int}/urgent", (long id, int number, ReasonRequest r, Change change) => change.RunAsync(id, (q, by, now) => q.MakeUrgent(number, r.Reason, by, now)));
 
         MapNotes(api.MapGroup("/notes").RequireAuthorization(Http.ReceptionPolicy));
     }

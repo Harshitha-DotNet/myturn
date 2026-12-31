@@ -12,11 +12,12 @@ Lakshmi has a cough and goes to the clinic. Twenty people are already there. Nob
 
 With MyTurn she scans a QR code and gets number 17. Her phone says "9 people before you, about 55 to 90 minutes". She goes for tea. When two people are left, the page says "Please come back now".
 
-Four ordinary problems shaped the code:
+Five ordinary problems shaped the code:
 
 | What goes wrong | What the code does |
 |---|---|
-| Two receptionists press *Call next* together, and someone is skipped | One change at a time per queue, and an old screen is refused |
+| Many phones join in the same second, and two people get the same number | One change at a time per queue |
+| Someone is called while the doctor is still busy | The doctor frees the room, and only then can reception call |
 | The phone loses its signal in the lift | It asks for the whole board again, and old news is ignored |
 | "10 minutes each" is a promise that is never true | A range, worked out from today's real visits |
 | "Where do I get my medicines?" is asked 50 times a day | The clinic's own note is found by meaning |
@@ -45,9 +46,11 @@ docs/adr/           why each big decision was made
 ```mermaid
 flowchart LR
   Phone[Patient's phone] -->|join, I'm here, ask| Api
-  Desk[Reception and doctor] -->|call next, delay, urgent| Api
+  Doctor[Doctor] -->|finished| Api
+  Desk[Reception] -->|call next, urgent| Api
   Api[ASP.NET Core] -->|one change at a time per queue| Sql[(SQL Server)]
   Api -.->|SignalR: the new board| Phone
+  Api -.->|SignalR: the room is free| Desk
   Api -.->|SignalR: the new board| Screen[Waiting room screen]
   Api --- Model[Small embedding model]
 ```
@@ -57,8 +60,8 @@ A ticket moves through these states, and only through these:
 ```mermaid
 stateDiagram-v2
   [*] --> Waiting: joins
-  Waiting --> Called: call next
-  Called --> Done: finish
+  Waiting --> Called: reception calls
+  Called --> Done: doctor finishes
   Called --> Missed: did not come
   Missed --> Waiting: I'm here
   Waiting --> Left: leaves
@@ -70,11 +73,11 @@ Copy this drawing by hand once. Most of the code protects one of its arrows.
 
 ## Sitting 1: use it and watch behind the screen
 
-Do the tour with three windows next to each other: the desk, the waiting room screen and a patient. Then open the browser's developer tools on the patient page and look at *Network*, *WS* (WebSocket). Press *Finish and call* on the desk. One message arrives: the whole board.
+Do the tour with three windows next to each other: the desk, the waiting room screen and a patient. Then open the browser's developer tools on the patient page and look at *Network*, *WS* (WebSocket). Log in as Dr. Meera in a private window and press *Finished*, then press *Call* on Asha's desk. Each time one message arrives: the whole board.
 
 Look at the message carefully. It has numbers and waiting times. It has no names, and it does not say who is urgent, because everyone in the clinic receives it.
 
-**Check yourself.** Write down every step between "the doctor presses the button" and "Lakshmi's phone changes". Correct your list after Sitting 4.
+**Check yourself.** Write down every step between "the doctor presses Finished" and "Lakshmi's phone changes". Correct your list after Sitting 4.
 
 ## Sitting 2: the rules
 
@@ -83,7 +86,7 @@ Look at the message carefully. It has numbers and waiting times. It has no names
 **Notice:**
 
 1. `QueueDay` is the only class that can change a ticket. The setters are `internal` or `private`, so the web project cannot skip a rule. An object that protects its own rules is called an **aggregate**.
-2. The methods return a `Problem` instead of throwing. "Someone else was faster" is a normal answer. Exceptions are for things that should never happen.
+2. The methods return a `Problem` instead of throwing. "The room is not free yet" is a normal answer. Exceptions are for things that should never happen.
 3. `now` is a parameter. The rules never look at the clock, so a test can say "it is nine o'clock".
 4. `Join` with the same `requestId` returns the same ticket. A phone that lost the answer can safely ask again. This is **idempotency**.
 5. `MakeUrgent` refuses an empty reason, and the reason is saved in the history.
@@ -97,39 +100,44 @@ Look at the message carefully. It has numbers and waiting times. It has no names
 
 **Break it:**
 
-- In `CallNext`, change `Current?.Number != personInRoom` to `personInRoom == -1`. `The_second_press_of_call_next_changes_nothing` fails.
+- In `CallNext`, delete the first line, which checks `Current`. `Nobody_is_called_while_the_doctor_is_busy` fails.
 - Change `ReturnAfter` from 2 to 1. `Someone_who_missed_their_turn_comes_back_after_two_people` fails.
 
 **Check yourself.** Why does someone who missed their turn go behind two people, and not to the very front? *(The next person has been told to come and may be at the door. Two is a compromise, and it is one constant if the clinic disagrees.)*
 
-## Sitting 3: one press of "Call next"
+## Sitting 3: from "Finished" to "Call 8"
 
 This is the heart of the project. Take your time.
 
-**The problem.** Asha and her colleague both see "number 7 is in the room". Both press *Finish and call 8* in the same second. If the program simply does what each asks, the first press calls 8. The second press then finishes 8, who has not even stood up, and calls 9. Number 8 has lost their turn, and nobody knows why.
+**What happens in the clinic.** The doctor finishes with number 7. Asha at the front desk sees that the room is free, and she calls number 8. Two people, two jobs, and each button has one owner:
 
-**Read:** `next()` in [desk.ts](../web/src/app/pages/desk.ts), [StaffEndpoints.cs](../src/MyTurn.Api/Endpoints/StaffEndpoints.cs), then [QueueStore.cs](../src/MyTurn.Api/Data/QueueStore.cs) line by line.
+| Button | Who has it |
+|---|---|
+| *Finished* | Only that room's doctor |
+| *Call 8*, *Did not come*, *Urgent*, *Remove* | Only reception |
+| *Running late?* | Both, because either may hear about it first |
 
 ```mermaid
 sequenceDiagram
-  participant A as Asha's desk
-  participant B as Colleague's desk
+  participant D as Doctor
   participant S as Server
-  participant D as SQL Server
-  A->>S: call next, 7 is in the room
-  B->>S: call next, 7 is in the room
-  S->>D: Asha: lock this queue's row
-  S->>D: Colleague: lock this queue's row (waits)
-  D-->>S: Asha: finish 7, call 8, commit
-  D-->>S: Colleague: lock is free, 8 is in the room
-  S-->>B: 409, someone else has just moved this queue on
-  S-->>A: OK, 8 is in the room
+  participant A as Asha's desk
+  participant P as Phones
+  D->>S: Finished with 7
+  S-->>A: the new board: room 2 is free
+  A->>S: Call next
+  S-->>P: the new board: 8 is in the room
 ```
 
-**Two guards, and you need both:**
+**Read:** the buttons in [desk.ts](../web/src/app/pages/desk.ts), [StaffEndpoints.cs](../src/MyTurn.Api/Endpoints/StaffEndpoints.cs), then [QueueStore.cs](../src/MyTurn.Api/Data/QueueStore.cs) line by line.
 
-1. **The lock.** `SELECT … WITH (UPDLOCK)` on the queue's row. The second request waits a few milliseconds and then sees what the first one did. Without it, both read "7 is in the room" and both go on. This is **pessimistic locking**.
-2. **The number the person saw.** The desk sends "I believe 7 is in the room". After waiting, the second request compares 7 with 8 and stops. Without this, the lock would only make two wrong calls happen neatly one after the other.
+**Three guards:**
+
+1. **The owner.** `/finish` needs the doctor's role and `/next` needs reception's. Hiding a button is not security, because anyone can send a request without the page. The server decides.
+2. **The free room.** `CallNext` refuses while someone is in the room. So a double press, a slow connection that sends twice, or a second receptionist cannot skip a patient.
+3. **The lock.** `SELECT … WITH (UPDLOCK)` on the queue's row. Changes to one queue happen one after another. This is **pessimistic locking**.
+
+**If only Asha calls, why is there still a lock?** Because of the patients. Their phones change the same line: they join, leave and press *I'm here*, many at the same moment, while Asha is calling. Without the lock, two phones read "the last number is 16" together, and both try to become 17.
 
 **Notice:**
 
@@ -137,6 +145,7 @@ sequenceDiagram
 2. The board is sent only after `CommitAsync`. A phone must never show something that is then undone.
 3. `db.ChangeTracker.Clear()` is at the top, because SQL Server may ask for a retry, and the second attempt must start clean.
 4. `(QueueDayId, Number)` has a unique index. If the code is wrong one day, the database still refuses a repeated number.
+5. Every doctor's button at the top of Asha's desk listens to its own queue. She sees that room 5 is free while she looks at room 2.
 
 **Break it.** In `QueueStore`, delete ` WITH (UPDLOCK, ROWLOCK)` and run:
 
@@ -144,7 +153,7 @@ sequenceDiagram
 dotnet test --project tests/MyTurn.IntegrationTests -- --filter-class "*QueueTests"
 ```
 
-`A_rush_gives_every_person_one_number_and_calls_one_person_per_press` fails.
+`A_rush_gives_every_person_one_number_and_calls_one_person_at_a_time` fails.
 
 **Check yourself.** Would a C# `lock` statement do the same? *(Only while there is one server. The test runs two, as a load balancer would. The database is the one place both can see.)*
 
@@ -249,7 +258,7 @@ dotnet test --project tests/MyTurn.IntegrationTests -- --filter-class "*AskTests
 
 > MyTurn lets clinic patients wait anywhere and watch their turn live on their phone. They scan a QR code, get a number, and the page tells them when to come back. There is nothing to install.
 >
-> The hard part is that many people touch the same queue at once. If two receptionists press "Call next" together, nobody may be skipped. I lock the queue's row in SQL Server, and each desk also sends who it believes is in the room, so an old screen is refused. A test has 200 people joining at once and 20 staff pressing together, on two servers, and nothing is repeated or skipped.
+> The flow is the one you see in a real clinic. The doctor presses "Finished", reception sees that the room is free, and reception calls the next person. The hard part is that many phones change the same line at once. So I lock the queue's row in SQL Server, and changes happen one at a time. A test has 200 people joining together on two servers, and no number is repeated or skipped.
 >
 > It is .NET 10, Angular and SignalR. There is also a small AI model inside the app that finds the right clinic note for a question, even when the words are different. That is the retrieval half of RAG.
 
@@ -259,9 +268,15 @@ Then stop, and let them choose the direction.
 
 Say your answer aloud before you open mine.
 
+<details><summary><b>Why can't the doctor call the next patient directly?</b></summary>
+
+In most clinics reception does that, because reception sees who is really there. Giving each button one owner also keeps responsibility clear. The cost is that the line waits if the doctor forgets to press "Finished". A clinic without a front desk would need a doctor who can do both, and that is one permission to change.
+
+</details>
+
 <details><summary><b>Why a lock here, and not a row version?</b></summary>
 
-A row version is best when conflicts are rare. In a queue almost every action changes the same few rows, and joining happens in bursts. With versions, 200 people joining together would mean many failed attempts and retries. With a lock they wait a few milliseconds each. I still use the idea of a version for people: the desk says who it saw in the room.
+A row version is best when conflicts are rare. In a queue almost every action changes the same few rows, and joining happens in bursts. With versions, 200 people joining together would mean many failed attempts and retries. With a lock they wait a few milliseconds each.
 
 </details>
 
@@ -360,7 +375,6 @@ An interviewer can tell when someone has only read a project. Do at least two of
 | Idempotent | Doing it twice has the same effect as doing it once |
 | Race condition | The result depends on who is faster by a millisecond |
 | Pessimistic lock | "Wait outside until I am finished" |
-| Optimistic check | "Go ahead, but stop if something changed since you looked" |
 | WebSocket and SignalR | An open line, so the server can speak first |
 | Token (AI) | A piece of text with a number |
 | Embedding | A list of numbers that stands for a meaning |

@@ -15,36 +15,42 @@ public class QueueRulesTests
     private int[] Line => [.. _queue.Waiting.Select(t => t.Number)];
 
     [Fact]
-    public void People_are_called_in_the_order_they_joined()
+    public void The_doctor_finishes_and_then_reception_calls_in_the_order_people_joined()
     {
         People(3);
-        _queue.CallNext(null, "dr", Nine).ShouldBeNull();
+        _queue.CallNext("desk", Nine).ShouldBeNull();
         _queue.Current!.Number.ShouldBe(1);
-        _queue.CallNext(1, "dr", Nine).ShouldBeNull();
-        _queue.Current!.Number.ShouldBe(2);
+        _queue.Finish(1, "dr", Nine).ShouldBeNull();
+        _queue.Current.ShouldBeNull(); // the room is free, and nobody is called by itself
         _queue.Find(1)!.Status.ShouldBe(TicketStatus.Done);
+        _queue.CallNext("desk", Nine).ShouldBeNull();
+        _queue.Current!.Number.ShouldBe(2);
         Line.ShouldBe([3]);
     }
 
     [Fact]
-    public void The_second_press_of_call_next_changes_nothing()
+    public void Nobody_is_called_while_the_doctor_is_busy()
     {
         People(3);
-        _queue.CallNext(null, "desk 1", Nine).ShouldBeNull();
-        _queue.CallNext(null, "desk 2", Nine)!.Code.ShouldBe("moved_on");
+        _queue.CallNext("desk", Nine).ShouldBeNull();
+        _queue.CallNext("desk", Nine)!.Code.ShouldBe("room_busy"); // also what a second press gets
         _queue.Current!.Number.ShouldBe(1);
         Line.ShouldBe([2, 3]);
     }
 
     [Fact]
-    public void Calling_next_with_nobody_waiting_finishes_the_last_person()
+    public void Finishing_someone_who_is_not_in_the_room_changes_nothing()
     {
-        People(1);
-        _queue.CallNext(null, "dr", Nine);
-        _queue.CallNext(1, "dr", Nine).ShouldBeNull();
-        _queue.Current.ShouldBeNull();
-        _queue.Find(1)!.Status.ShouldBe(TicketStatus.Done);
+        People(2);
+        _queue.CallNext("desk", Nine);
+        _queue.Finish(1, "dr", Nine).ShouldBeNull();
+        _queue.CallNext("desk", Nine);
+        _queue.Finish(1, "dr", Nine)!.Code.ShouldBe("moved_on"); // a second press on "Finished"
+        _queue.Current!.Number.ShouldBe(2);
     }
+
+    [Fact]
+    public void Calling_with_nobody_waiting_says_so() => _queue.CallNext("desk", Nine)!.Code.ShouldBe("nobody");
 
     [Fact]
     public void Asking_twice_for_a_token_gives_the_same_token()
@@ -63,9 +69,9 @@ public class QueueRulesTests
     public void Someone_who_missed_their_turn_comes_back_after_two_people(int people, int[] expected)
     {
         People(people);
-        _queue.CallNext(null, "dr", Nine);
-        _queue.Missed(1, "dr", Nine).ShouldBeNull();
-        _queue.CallNext(null, "dr", Nine); // token 2 goes in
+        _queue.CallNext("desk", Nine);
+        _queue.Missed(1, "desk", Nine).ShouldBeNull();
+        _queue.CallNext("desk", Nine); // token 2 goes in
         _queue.Return(1, "phone", Nine).ShouldBeNull();
         Line.ShouldBe(expected);
         _queue.Return(1, "phone", Nine).ShouldBeNull(); // a second tap does not move them again
@@ -76,8 +82,8 @@ public class QueueRulesTests
     public void Only_someone_who_missed_a_turn_can_come_back()
     {
         People(2);
-        _queue.CallNext(null, "dr", Nine);
-        _queue.CallNext(1, "dr", Nine);
+        _queue.CallNext("desk", Nine);
+        _queue.Finish(1, "dr", Nine);
         _queue.Return(1, "phone", Nine)!.Code.ShouldBe("not_missed");
     }
 
@@ -116,7 +122,7 @@ public class QueueRulesTests
         People(1);
         _queue.Delay(20, "Emergency", "desk", Nine).ShouldBeNull();
         _queue.DelayedUntil.ShouldBe(Nine.AddMinutes(20));
-        _queue.CallNext(null, "dr", Nine);
+        _queue.CallNext("desk", Nine);
         _queue.DelayedUntil.ShouldBeNull();
     }
 

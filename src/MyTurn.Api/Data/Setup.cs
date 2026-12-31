@@ -98,8 +98,12 @@ public static class Setup
         const int seen = 6, waiting = 9;
         var time = now.AddMinutes(-(seen + 0.5) * doctor.UsualMinutes);
         for (var i = 0; i < seen + 1 + waiting; i++) queue.Join(Pick(random), Guid.NewGuid(), "Phone", time.AddMinutes(-20 + i * 3));
-        queue.CallNext(null, doctor.Name, time);
-        for (var i = 1; i <= seen; i++) queue.CallNext(i, doctor.Name, time = time.AddMinutes(doctor.UsualMinutes * (0.7 + random.NextDouble() * 0.55)));
+        queue.CallNext("Reception", time);
+        for (var i = 1; i <= seen; i++)
+        {
+            queue.Finish(i, doctor.Name, time = time.AddMinutes(doctor.UsualMinutes * (0.7 + random.NextDouble() * 0.55)));
+            queue.CallNext("Reception", time);
+        }
         queue.NextVersion();
     }
 
@@ -109,23 +113,20 @@ public static class Setup
             .Select(_ => opened.AddMinutes(random.NextDouble() < 0.6 ? random.Next(0, 150) : random.Next(150, 420)))
             .Order().ToList();
         var (time, next) = (opened, 0);
-        int? inRoom = null;
         while (next < arrivals.Count || queue.Waiting.Count > 0)
         {
             while (next < arrivals.Count && arrivals[next] <= time) queue.Join(Pick(random), Guid.NewGuid(), "Phone", arrivals[next++]);
             if (queue.Waiting.Count == 0) { time = arrivals[next]; continue; }
-            queue.CallNext(inRoom, doctor.Name, time);
-            inRoom = queue.Current!.Number;
+            queue.CallNext("Reception", time);
+            var inRoom = queue.Current!.Number;
             if (random.NextDouble() < 0.05)
             {
-                queue.Missed(inRoom.Value, doctor.Name, time = time.AddMinutes(2));
-                if (random.NextDouble() < 0.7) queue.Return(inRoom.Value, "Phone", time);
-                inRoom = null;
+                queue.Missed(inRoom, "Reception", time = time.AddMinutes(2));
+                if (random.NextDouble() < 0.7) queue.Return(inRoom, "Phone", time);
                 continue;
             }
             time = time.AddMinutes(doctor.UsualMinutes * (0.5 + random.NextDouble() * 1.1));
-            // The next visit starts now, or the room is empty until someone comes.
-            if (queue.Waiting.Count == 0 && next < arrivals.Count && arrivals[next] > time) { queue.Finish(inRoom.Value, doctor.Name, time); inRoom = null; }
+            queue.Finish(inRoom, doctor.Name, time);
         }
         queue.Close("Reception", time);
         queue.NextVersion();

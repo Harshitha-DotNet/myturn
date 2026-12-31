@@ -34,8 +34,12 @@ public class WaitEstimateTests
         var queue = With(10);
         var before = WaitEstimate.ForEveryoneWaiting(queue, 10, Nine)[^1];
         var now = Nine;
-        queue.CallNext(null, "dr", now);
-        for (var i = 1; i <= 5; i++) queue.CallNext(i, "dr", now = now.AddMinutes(20));
+        queue.CallNext("desk", now);
+        for (var i = 1; i <= 5; i++)
+        {
+            queue.Finish(i, "dr", now = now.AddMinutes(20));
+            queue.CallNext("desk", now);
+        }
         // Four people are still ahead of the last one. At the usual pace that is 40 minutes.
         WaitEstimate.ForEveryoneWaiting(queue, 10, now)[^1].High.ShouldBeGreaterThan(60);
         before.High.ShouldBeGreaterThan(90);
@@ -61,12 +65,9 @@ public class WaitEstimateTests
             var calledAt = new Dictionary<int, DateTime>();
             var asked = new List<(int Number, DateTime At, WaitRange Range, int Ahead)>();
 
-            int? inRoom = null;
-            while (true)
+            while (queue.CallNext("desk", now) is null)
             {
-                queue.CallNext(inRoom, "dr", now);
-                if (queue.Current is not { } current) break;
-                inRoom = current.Number;
+                var current = queue.Current!;
                 calledAt[current.Number] = now;
                 if (current.Number is 5 or 10 or 15)
                 {
@@ -74,6 +75,7 @@ public class WaitEstimateTests
                     asked.AddRange(queue.Waiting.Select((t, i) => (t.Number, now, ranges[i], i)));
                 }
                 now = now.AddMinutes(Visit(random, pace));
+                queue.Finish(current.Number, "dr", now);
             }
 
             foreach (var (number, at, range, ahead) in asked)

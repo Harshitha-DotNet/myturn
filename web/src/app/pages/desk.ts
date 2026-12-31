@@ -4,22 +4,23 @@ import { Api, Desk, DoctorRow, Person, reason, statusOf } from '../core/api';
 import { LiveBoard } from '../core/live-board';
 import { Session } from '../core/session';
 import { clock, waitWords } from '../core/words';
+import { DoctorTab } from '../shared/doctor-tab';
 import { Qr } from '../shared/qr';
 import { StaffBar } from '../shared/staff-bar';
 
-/** The working page. Reception sees every doctor, and a doctor sees only their own queue. */
+/** The working page. Reception sees every doctor and runs the line. A doctor sees their own queue and says when a visit is finished. */
 @Component({
-  imports: [FormsModule, StaffBar, Qr],
+  imports: [FormsModule, StaffBar, DoctorTab, Qr],
   providers: [LiveBoard],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <app-staff-bar />
     <main class="page">
-      <div class="row tabs">
+      @if (reception()) { <div class="row tabs">
         @for (d of doctors(); track d.id) {
-          <button [class.main]="d.id === chosen()?.id" [attr.aria-pressed]="d.id === chosen()?.id" (click)="choose(d)">{{ d.name }}, room {{ d.room }}</button>
+          <app-doctor-tab [doctor]="d" [chosen]="d.id === chosen()?.id" (pick)="choose(d)" />
         }
-      </div>
+      </div> }
       <p class="sr" aria-live="polite">{{ message() }}</p>
       @if (message()) { <p class="notice">{{ message() }}</p> }
 
@@ -35,14 +36,21 @@ import { StaffBar } from '../shared/staff-bar';
               <p class="number">{{ c.number }}</p>
               <p class="name">{{ c.name }}</p>
               <p>Called at {{ clock(c.calledAt!) }}</p>
-            } @else { <p>Room {{ d.board.room }} is free</p><p class="name">{{ waiting().length ? 'Call the next person when the doctor is ready.' : 'Nobody is waiting.' }}</p> }
+            } @else {
+              <p class="name free">Room {{ d.board.room }} is free</p>
+              @if (waiting()[0]; as n) { <p>{{ reception() ? n.name + ' is next.' : 'Reception can see this and calls number ' + n.number + '.' }}</p> } @else { <p>Nobody is waiting.</p> }
+            }
+            <!-- Every button has one owner: the doctor finishes, and reception calls. -->
             <div class="buttons">
-              @if (waiting().length) {
-                <button class="main big" [disabled]="busy()" (click)="next()">{{ current() ? 'Finish and call ' : 'Call ' }}{{ waiting()[0].number }}</button>
-              }
               @if (current(); as c) {
-                <button [class.main]="!waiting().length" [disabled]="busy()" (click)="send('tickets/' + c.number + '/finish')">{{ waiting().length ? 'Finish, take a break' : 'Finish' }}</button>
-                <button [disabled]="busy()" (click)="send('tickets/' + c.number + '/missed')">Did not come</button>
+                @if (reception()) {
+                  <p>{{ d.board.doctor }} presses “Finished” when the visit is over.</p>
+                  <button [disabled]="busy()" (click)="send('tickets/' + c.number + '/missed')">Did not come</button>
+                } @else {
+                  <button class="main big" [disabled]="busy()" (click)="send('tickets/' + c.number + '/finish')">Finished</button>
+                }
+              } @else if (reception() && waiting().length) {
+                <button class="main big" [disabled]="busy()" (click)="send('next')">Call {{ waiting()[0].number }}</button>
               }
             </div>
           </section>
@@ -58,7 +66,7 @@ import { StaffBar } from '../shared/staff-bar';
             }
           </section>
 
-          @if (session.me()?.role === 'Reception') {
+          @if (reception()) {
             <section class="panel">
               <h2>Add someone without a phone</h2>
               <form (ngSubmit)="add()"><label>Name <input name="name" [(ngModel)]="name" maxlength="60" autocomplete="off" /></label>
@@ -81,10 +89,10 @@ import { StaffBar } from '../shared/staff-bar';
                 <b class="number">{{ p.number }}</b>
                 <span class="who">{{ p.name }} @if (p.urgentReason) { <em>Urgent: {{ p.urgentReason }}</em> }</span>
                 <span class="soft">{{ wait(d, i) }}</span>
-                <span class="row">
+                @if (reception()) { <span class="row">
                   @if (!p.urgentReason) { <button class="quiet" (click)="urgentFor.set(urgentFor() === p.number ? null : p.number)">Urgent</button> }
                   <button class="quiet" [disabled]="busy()" (click)="send('tickets/' + p.number + '/leave')" [attr.aria-label]="'Remove ' + p.number">Remove</button>
-                </span>
+                </span> }
                 @if (urgentFor() === p.number) {
                   <form class="why" (ngSubmit)="urgent(p.number)"><label>Why does {{ p.name }} go first? <input name="reason" [(ngModel)]="urgentReason" maxlength="200" /></label>
                     <button class="main" [disabled]="busy() || !urgentReason().trim()">Move to the front</button></form>
@@ -97,7 +105,7 @@ import { StaffBar } from '../shared/staff-bar';
         @if (missed().length) {
           <section class="panel"><h2>Did not come</h2><ul>
             @for (p of missed(); track p.number) {
-              <li><b class="number">{{ p.number }}</b><span class="who">{{ p.name }}</span><span></span><button [disabled]="busy()" (click)="send('tickets/' + p.number + '/return')">They're here</button></li>
+              <li><b class="number">{{ p.number }}</b><span class="who">{{ p.name }}</span><span></span>@if (reception()) { <button [disabled]="busy()" (click)="send('tickets/' + p.number + '/return')">They're here</button> }</li>
             }</ul></section>
         }
       }
@@ -108,6 +116,7 @@ import { StaffBar } from '../shared/staff-bar';
     .room { grid-row: span 2; background: var(--ink); color: #fff; border-radius: 1rem; padding: 1.5rem; display: grid; gap: 0.4rem; align-content: start; }
     .room .number { font-size: 7rem; line-height: 0.95; font-weight: 750; color: var(--turn); }
     .room .name { font: 600 1.4rem/1.2 var(--display); }
+    .room .free { font-size: 2rem; color: var(--turn); }
     .buttons { display: grid; gap: 0.6rem; margin-top: 1rem; }
     .buttons .main { background: var(--turn); border-color: var(--turn); color: var(--ink); }
     .buttons .big { font-size: 1.3rem; min-height: 4rem; }
@@ -125,6 +134,7 @@ export class DeskPage {
   private readonly api = inject(Api);
   private readonly live = inject(LiveBoard);
   protected readonly session = inject(Session);
+  protected readonly reception = computed(() => this.session.me()?.role === 'Reception');
   protected readonly clock = clock;
 
   protected readonly doctors = signal<DoctorRow[]>([]);
@@ -166,9 +176,9 @@ export class DeskPage {
 
   protected async open() {
     const doctor = this.chosen()!;
-    const { queueId } = await this.api.post<{ queueId: number }>(`doctors/${doctor.id}/open`);
-    this.doctors.update((all) => all.map((d) => (d.id === doctor.id ? { ...d, queueId } : d)));
-    await this.choose({ ...doctor, queueId });
+    await this.api.post(`doctors/${doctor.id}/open`);
+    this.doctors.set(await this.api.get<DoctorRow[]>('doctors'));
+    await this.choose(this.doctors().find((d) => d.id === doctor.id)!);
   }
 
   private async refresh() {
@@ -184,8 +194,6 @@ export class DeskPage {
     this.live.watch(desk.board.joinCode, desk.board);
   }
 
-  /** We say who we believe is in the room. If a colleague was faster, the server refuses and we show the latest. */
-  protected next() { return this.send('next', { personInRoom: this.current()?.number ?? null }); }
   protected delay(minutes: number) { return this.send('delay', { minutes, reason: this.why() }); }
   protected endDelay() { return this.run(() => this.api.delete<Desk>(`queues/${this.desk()!.id}/delay`)); }
   protected async add() { if (await this.send('people', { name: this.name(), requestId: crypto.randomUUID() })) this.name.set(''); }
@@ -195,6 +203,7 @@ export class DeskPage {
 
   protected send(action: string, body: unknown = {}) { return this.run(() => this.api.post<Desk>(`queues/${this.desk()!.id}/${action}`, body)); }
 
+  /** If a colleague was faster, the server refuses (409) and we show the latest. */
   private async run(action: () => Promise<Desk>): Promise<boolean> {
     this.busy.set(true);
     this.message.set('');

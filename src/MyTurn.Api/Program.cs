@@ -54,7 +54,8 @@ services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).Ad
 });
 services.AddAuthorizationBuilder()
     .AddPolicy(Http.StaffPolicy, p => p.RequireAuthenticatedUser())
-    .AddPolicy(Http.ReceptionPolicy, p => p.RequireRole(Roles.Reception));
+    .AddPolicy(Http.ReceptionPolicy, p => p.RequireRole(Roles.Reception))
+    .AddPolicy(Http.DoctorPolicy, p => p.RequireRole(Roles.Doctor));
 if (config["Keys:Folder"] is { Length: > 0 } keys)
     services.AddDataProtection().SetApplicationName("MyTurn").PersistKeysToFileSystem(new(keys)); // stay logged in after a restart
 

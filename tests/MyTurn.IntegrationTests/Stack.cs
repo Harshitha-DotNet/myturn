@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Data.SqlClient;
@@ -58,7 +59,7 @@ public sealed class Stack : IAsyncLifetime
         return client;
     }
 
-    /// <summary>An empty queue of its own doctor, so tests never disturb each other.</summary>
+    /// <summary>An empty queue of its own doctor, so tests never disturb each other. The doctor logs in as "dr" + the queue's id.</summary>
     public async Task<(long Id, string Code)> NewQueue()
     {
         var n = Interlocked.Increment(ref _doctor);
@@ -69,6 +70,10 @@ public sealed class Stack : IAsyncLifetime
             db.Doctors.Add(doctor);
             await db.SaveChangesAsync();
             var queue = await s.GetRequiredService<QueueStore>().OpenTodayAsync(doctor.Id);
+            var login = new StaffMember { Email = $"dr{queue.Id}@myturn.demo", Name = doctor.Name, Role = Roles.Doctor, DoctorId = doctor.Id };
+            login.PasswordHash = new PasswordHasher<StaffMember>().HashPassword(login, "test");
+            db.Staff.Add(login);
+            await db.SaveChangesAsync();
             return (queue.Id, queue.JoinCode);
         });
     }

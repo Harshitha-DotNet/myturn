@@ -16,8 +16,11 @@ public class QueueTests(Stack stack)
 {
     private static int[] Line(JsonElement board) => [.. board.GetProperty("waiting").EnumerateArray().Select(w => w.GetProperty("number").GetInt32())];
 
+    private static Task<HttpResponseMessage> Next(HttpClient desk, long id) => desk.PostAsync($"/api/queues/{id}/next", null);
+    private static Task<HttpResponseMessage> Finished(HttpClient doctor, long id, int number) => doctor.PostAsync($"/api/queues/{id}/tickets/{number}/finish", null);
+
     [Fact]
-    public async Task A_rush_gives_every_person_one_number_and_calls_one_person_per_press()
+    public async Task A_rush_gives_every_person_one_number_and_calls_one_person_at_a_time()
     {
         const int people = 200, presses = 20, rounds = 10;
         var (id, code) = await stack.NewQueue();
@@ -36,16 +39,17 @@ public class QueueTests(Stack stack)
         var numbers = tickets.Select(t => t.GetProperty("number").GetInt32()).Distinct().Order().ToList();
         numbers.ShouldBe(Enumerable.Range(1, people));
 
-        int? inRoom = null;
+        var doctor = await stack.LoginAs($"dr{id}");
         int accepted = 0, refused = 0;
         for (var round = 0; round < rounds; round++)
         {
-            var answers = await Task.WhenAll(Enumerable.Range(0, presses).Select(i => desks[i % 2].PostAsJsonAsync($"/api/queues/{id}/next", new { personInRoom = inRoom })));
+            var answers = await Task.WhenAll(Enumerable.Range(0, presses).Select(i => desks[i % 2].PostAsync($"/api/queues/{id}/next", null)));
             answers.Count(a => a.StatusCode == HttpStatusCode.OK).ShouldBe(1);
             answers.Count(a => a.StatusCode == HttpStatusCode.Conflict).ShouldBe(presses - 1);
             accepted++;
             refused += presses - 1;
-            inRoom = round + 1;
+            (await phones[0].GetFromJsonAsync<JsonElement>($"/api/boards/{code}")).GetProperty("nowServing").GetInt32().ShouldBe(round + 1);
+            if (round < rounds - 1) await Finished(doctor, id, round + 1);
         }
 
         var board = await phones[0].GetFromJsonAsync<JsonElement>($"/api/boards/{code}");
@@ -66,10 +70,10 @@ public class QueueTests(Stack stack)
             | Time for all {people * 2} requests | {clock.Elapsed.TotalSeconds:F1} seconds |
             | "Call next" presses, {presses} at the same moment, {rounds} times | {presses * rounds} |
             | People called | {accepted} |
-            | Presses told "someone else has just moved this queue on" | {refused} |
+            | Presses told "number … has been called" | {refused} |
             | **People skipped** | **0** |
 
-            Written by `A_rush_gives_every_person_one_number_and_calls_one_person_per_press`.
+            Written by `A_rush_gives_every_person_one_number_and_calls_one_person_at_a_time`.
 
             """);
     }
@@ -79,7 +83,7 @@ public class QueueTests(Stack stack)
     {
         var (id, code) = await stack.NewQueue();
         var client = stack.Api.CreateClient();
-        var desk = await stack.LoginAs("desk");
+        var (desk, doctor) = (await stack.LoginAs("desk"), await stack.LoginAs($"dr{id}"));
         for (var i = 0; i < 4; i++) await Stack.Join(client, code);
 
         await using var phone = stack.Phone();
@@ -88,15 +92,17 @@ public class QueueTests(Stack stack)
         await phone.StartAsync();
         Line(await phone.InvokeAsync<JsonElement>("Watch", code)).ShouldBe([1, 2, 3, 4]);
 
-        await desk.PostAsJsonAsync($"/api/queues/{id}/next", new { personInRoom = (int?)null });
+        await Next(desk, id);
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var live = await news.Reader.ReadAsync(limit.Token);
         live.GetProperty("nowServing").GetInt32().ShouldBe(1);
         Line(live).ShouldBe([2, 3, 4]);
 
         await phone.StopAsync(); // into the lift
-        await desk.PostAsJsonAsync($"/api/queues/{id}/next", new { personInRoom = 1 });
-        await desk.PostAsJsonAsync($"/api/queues/{id}/next", new { personInRoom = 2 });
+        await Finished(doctor, id, 1);
+        await Next(desk, id);
+        await Finished(doctor, id, 2);
+        await Next(desk, id);
         await phone.StartAsync(); // out again
         var now = await phone.InvokeAsync<JsonElement>("Watch", code);
         now.GetProperty("nowServing").GetInt32().ShouldBe(3);
@@ -127,7 +133,7 @@ public class QueueTests(Stack stack)
         var mine = (await Stack.Join(client, code)).GetProperty("secret").GetGuid();
         for (var i = 0; i < 4; i++) await Stack.Join(client, code);
 
-        await desk.PostAsJsonAsync($"/api/queues/{id}/next", new { personInRoom = (int?)null });
+        await Next(desk, id);
         await desk.PostAsync($"/api/queues/{id}/tickets/1/missed", null);
         (await client.GetFromJsonAsync<JsonElement>($"/api/tickets/{mine}")).GetProperty("status").GetString().ShouldBe("Missed");
 
@@ -140,6 +146,21 @@ public class QueueTests(Stack stack)
     }
 
     [Fact]
+    public async Task Only_the_doctor_finishes_a_visit_and_only_reception_calls()
+    {
+        var (id, code) = await stack.NewQueue();
+        var (desk, doctor) = (await stack.LoginAs("desk"), await stack.LoginAs($"dr{id}"));
+        for (var i = 0; i < 2; i++) await Stack.Join(stack.Api.CreateClient(), code);
+
+        (await doctor.PostAsync($"/api/queues/{id}/next", null)).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        (await Next(desk, id)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await Finished(desk, id, 1)).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        (await Next(desk, id)).StatusCode.ShouldBe(HttpStatusCode.Conflict); // the doctor is still busy
+        (await Finished(doctor, id, 1)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await Next(desk, id)).StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [Fact]
     public async Task Staff_pages_need_a_login_and_a_doctor_runs_only_their_own_queue()
     {
         var (id, _) = await stack.NewQueue();
@@ -148,7 +169,7 @@ public class QueueTests(Stack stack)
 
         var doctor = await stack.LoginAs("meera");
         (await doctor.GetAsync($"/api/queues/{id}")).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
-        (await doctor.PostAsJsonAsync($"/api/queues/{id}/next", new { personInRoom = (int?)null })).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+        (await doctor.PostAsync($"/api/queues/{id}/tickets/1/finish", null)).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
         (await doctor.GetAsync("/api/notes")).StatusCode.ShouldBe(HttpStatusCode.Forbidden);
         var own = (await doctor.GetFromJsonAsync<JsonElement>("/api/doctors"))[0].GetProperty("queueId").GetInt64();
         (await doctor.GetAsync($"/api/queues/{own}")).StatusCode.ShouldBe(HttpStatusCode.OK);

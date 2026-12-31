@@ -11,7 +11,7 @@ export type Status = 'Waiting' | 'Called' | 'Done' | 'Missed' | 'Left';
 export interface MyTicket { secret: string; number: number; name: string; status: Status; board: Board }
 export interface Person { number: number; name: string; status: Status; urgentReason: string | null; joinedAt: string; calledAt: string | null }
 export interface Desk { id: number; board: Board; people: Person[]; seen: number }
-export interface DoctorRow { id: number; name: string; speciality: string; room: string; queueId: number | null }
+export interface DoctorRow { id: number; name: string; speciality: string; room: string; queueId: number | null; joinCode: string | null }
 export interface Note { id: number; title: string; text: string }
 export interface Match { title: string; text: string; similarity: number }
 export interface Answer { health: boolean; note: Match | null }

@@ -53,7 +53,12 @@ test('a patient joins, waits, misses the turn, comes back and is seen', async ({
 
   // The phone goes offline, is called, and is right again when the signal returns.
   await phoneContext.setOffline(true);
-  await doctor.getByRole('button', { name: `call ${number}` }).click();
+  // The doctor finishes, reception sees it without a reload, and reception calls.
+  await expect(desk.getByRole('button', { name: /^Call/ })).toHaveCount(0);
+  await expect(doctor.getByRole('button', { name: /^Call/ })).toHaveCount(0);
+  await doctor.getByRole('button', { name: 'Finished' }).click();
+  await expect(desk.getByText('Room 2 is free')).toBeVisible();
+  await desk.getByRole('button', { name: `Call ${number}`, exact: true }).click();
   await phoneContext.setOffline(false);
   await expect(phone.getByRole('heading', { name: /It's your turn. Go to room 2/ })).toBeVisible({ timeout: 40_000 });
 
@@ -63,16 +68,16 @@ test('a patient joins, waits, misses the turn, comes back and is seen', async ({
   await expect(screen.getByText('Test Patient')).toHaveCount(0);
 
   // They did not come, then they did.
-  await doctor.getByRole('button', { name: 'Did not come' }).click();
+  await desk.getByRole('button', { name: 'Did not come' }).click();
   await expect(phone.getByRole('heading', { name: 'You missed your turn' })).toBeVisible();
   await phone.getByRole('button', { name: "I'm here" }).click();
   await expect(phone.getByRole('heading', { name: '2 people before you' })).toBeVisible();
 
   for (let i = 0; i < 3; i++) {
-    await doctor.getByRole('button', { name: /call \d+/i }).click();
-    await expect(doctor.getByRole('button', { name: /call \d+/i })).toBeEnabled();
+    await desk.getByRole('button', { name: /^Call \d+/ }).click();
+    if (i < 2) await doctor.getByRole('button', { name: 'Finished' }).click();
   }
   await expect(phone.getByRole('heading', { name: /It's your turn/ })).toBeVisible();
-  await doctor.getByRole('button', { name: /Finish and call/ }).click();
+  await doctor.getByRole('button', { name: 'Finished' }).click();
   await expect(phone.getByRole('heading', { name: "You've been seen" })).toBeVisible();
 });
